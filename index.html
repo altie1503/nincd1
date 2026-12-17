@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ROM Player</title>
+    <style>
+        body,
+        html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #111;
+            color: #eee;
+            font-family: system-ui, sans-serif;
+        }
+
+        #game {
+            width: 100vw;
+            height: 100vh;
+        }
+
+        /* ---- Menú de selección de juegos ---- */
+        #menu {
+            box-sizing: border-box;
+            width: 100%;
+            min-height: 100vh;
+            padding: 24px;
+        }
+
+        #menu h1 {
+            margin: 0 0 4px;
+        }
+
+        #menu .subtitle {
+            color: #999;
+            margin: 0 0 24px;
+        }
+
+        .system-block {
+            margin-bottom: 32px;
+        }
+
+        .system-block h2 {
+            border-bottom: 1px solid #333;
+            padding-bottom: 8px;
+        }
+
+        .game-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+            gap: 12px;
+        }
+
+        .game-card {
+            background: #1c1c1c;
+            border: 1px solid #333;
+            border-radius: 8px;
+            padding: 16px 12px;
+            text-align: center;
+            cursor: pointer;
+            word-break: break-word;
+        }
+
+        .game-card:hover {
+            border-color: #0066ff;
+            background: #222;
+        }
+
+        .empty {
+            color: #666;
+            font-style: italic;
+        }
+
+        .error {
+            color: #ff5555;
+        }
+
+        /* ---- Barra superior dentro del juego ---- */
+        #back-bar {
+            position: fixed;
+            top: 8px;
+            left: 8px;
+            z-index: 10000;
+        }
+
+        #back-bar button {
+            background: #1c1c1c;
+            color: #eee;
+            border: 1px solid #444;
+            border-radius: 6px;
+            padding: 6px 12px;
+            cursor: pointer;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+
+        /* ---- Combos y turbo dentro del menú de controles ---- */
+        .xtra-panel {
+            max-width: 640px;
+            margin: 24px auto 8px;
+            padding-top: 12px;
+            border-top: 1px solid #555;
+            text-align: left;
+            font-size: 14px;
+        }
+
+        .xtra-panel h5 {
+            margin: 14px 0 4px;
+            font-size: 16px;
+            color: #ddd !important;
+        }
+
+        .xtra-panel .xtra-ayuda {
+            margin: 0 0 8px;
+            font-size: 12px;
+            color: #888 !important;
+        }
+
+        .xtra-fila {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 0;
+            border-bottom: 1px solid #333;
+        }
+
+        .xtra-panel button,
+        .xtra-panel select,
+        .xtra-panel input {
+            background: #222;
+            color: #eee !important;
+            border: 1px solid #555;
+            border-radius: 4px;
+            padding: 4px 8px;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+        .xtra-panel input[type='number'] {
+            width: 60px;
+            cursor: text;
+        }
+
+        .xtra-panel .xtra-tecla {
+            min-width: 110px;
+            font-weight: 700;
+        }
+
+        .xtra-panel .xtra-tecla.esperando {
+            border-color: #ffcc00;
+            color: #ffcc00 !important;
+        }
+
+        .xtra-panel .xtra-chip.on {
+            background: rgb(0, 102, 255);
+            border-color: rgb(0, 102, 255);
+        }
+
+        .xtra-panel .xtra-borrar {
+            margin-left: auto;
+            color: #ff7777 !important;
+        }
+
+        .xtra-panel .xtra-agregar {
+            margin-top: 8px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="menu">
+        <h1>ROM Player</h1>
+        <p class="subtitle">Elegí un juego para empezar a jugar.</p>
+        <div id="menu-content">
+            <p>Cargando lista de juegos...</p>
+        </div>
+    </div>
+
+    <div id="back-bar" hidden>
+        <button id="back-btn">&larr; Volver al menú</button>
+    </div>
+
+    <div id="game"></div>
+
+    <script>
+        const SYSTEMS = {
+    dreamcast: { label: 'Dreamcast',   core: 'flycast',          folder: 'roms/dreamcast/' },
+};
+        // BIOS opcional de Dreamcast: data/bios/dc_boot.bin y dc_flash.bin, sueltos
+        // (este núcleo no trae soporte de zip). Se copian a dc/ dentro del emulador.
+        // Si no está dc_boot.bin, Flycast arranca con su BIOS emulada (HLE).
+        const DC_BIOS_DIR = 'data/bios/';
+        const DC_BIOS_ARCHIVOS = ['dc_boot.bin', 'dc_flash.bin'];
+        // Opciones recomendadas por flycast-wasm para la versión web.
+        const DC_OPCIONES = {
+            reicast_threaded_rendering: 'disabled',
+            reicast_synchronous_rendering: 'disabled',
+            reicast_internal_resolution: '640x480',
+            reicast_mipmapping: 'disabled',
+            reicast_texupscale: 'disabled',
+            reicast_enable_rttb: 'disabled',
+            reicast_delay_frame_swapping: 'disabled',
+            reicast_frame_skipping: 'enabled',
+        };
+        const DATA_PATH = 'data/';
+
+        const menuEl = document.getElementById('menu');
+        const menuContentEl = document.getElementById('menu-content');
+        const gameEl = document.getElementById('game');
+        const backBar = document.getElementById('back-bar');
+
+        function displayName(filename) {
+            return filename.replace(/\.[^.]+$/, '');
+        }
+
+        function renderMenu(index) {
+            menuContentEl.innerHTML = '';
+            let totalGames = 0;
+
+            for (const [systemId, system] of Object.entries(SYSTEMS)) {
+                const files = index[systemId] || [];
+                totalGames += files.length;
+
+                const block = document.createElement('div');
+                block.className = 'system-block';
+
+                const heading = document.createElement('h2');
+                heading.textContent = system.label;
+                block.appendChild(heading);
+
+                if (files.length === 0) {
+                    const p = document.createElement('p');
+                    p.className = 'empty';
+                    p.textContent = `No hay juegos en roms/${systemId}/ todavía.`;
+                    block.appendChild(p);
+                } else {
+                    const grid = document.createElement('div');
+                    grid.className = 'game-grid';
+                    for (const entry of files) {
+                        // games.json viejo traía solo el nombre; el nuevo trae {file, parts}.
+                        const game = typeof entry === 'string' ? { file: entry, parts: 1 } : entry;
+                        const card = document.createElement('div');
+                        card.className = 'game-card';
+                        card.textContent = displayName(game.file);
+                        card.addEventListener('click', () => launchGame(systemId, game));
+                        grid.appendChild(card);
+                    }
+                    block.appendChild(grid);
+                }
+
+                menuContentEl.appendChild(block);
+            }
+
+            if (totalGames === 0) {
+                const p = document.createElement('p');
+                p.className = 'empty';
+                p.textContent = 'Todavía no subiste ninguna ROM. Mirá roms/README.md para saber cómo agregar juegos.';
+                menuContentEl.appendChild(p);
+            }
+        }
+
+        // Descarga Juego.chd.001, .002, ... (creadas con divisor/divisor.exe),
+        // las une en un solo archivo con el nombre original y recién ahí se
+        // lo pasa al emulador. Muestra el progreso y reintenta cada parte.
+        async function downloadParts(folder, game) {
+            const caja = document.createElement('div');
+            caja.style.cssText = 'max-width:480px;margin:20vh auto 0;padding:24px;text-align:center';
+            caja.innerHTML = `
+                <h2 style="margin:0 0 4px">${displayName(game.file)}</h2>
+                <p class="dl-texto" style="color:#aaa;margin:0 0 12px">Preparando descarga...</p>
+                <div style="height:10px;background:#333;border-radius:5px;overflow:hidden">
+                    <div class="dl-barra" style="height:100%;width:0;background:#0066ff;transition:width .2s"></div>
+                </div>
+                <p class="dl-mb" style="color:#777;font-size:13px;margin:8px 0 0"></p>`;
+            gameEl.appendChild(caja);
+            const texto = caja.querySelector('.dl-texto');
+            const barra = caja.querySelector('.dl-barra');
+            const mb = caja.querySelector('.dl-mb');
+            const enMB = (b) => (b / 1048576).toFixed(1) + ' MB';
+
+            const urls = [];
+            for (let i = 1; i <= game.parts; i++) {
+                urls.push(folder + encodeURIComponent(`${game.file}.${String(i).padStart(3, '0')}`));
+            }
+
+            // Tamaño total (para la barra). Si el servidor no lo informa, se estima.
+            const tamanos = await Promise.all(urls.map(async (u) => {
+                try {
+                    const r = await fetch(u, { method: 'HEAD' });
+                    return Number(r.headers.get('content-length')) || 0;
+                } catch (e) { return 0; }
+            }));
+            const total = tamanos.every(t => t > 0) ? tamanos.reduce((a, b) => a + b, 0) : 0;
+
+            let descargado = 0;
+            const mostrar = (parte) => {
+                texto.textContent = `Descargando parte ${parte} de ${game.parts}...`;
+                if (total) {
+                    barra.style.width = (100 * descargado / total).toFixed(1) + '%';
+                    mb.textContent = `${enMB(descargado)} de ${enMB(total)}`;
+                } else {
+                    barra.style.width = (100 * (parte - 1) / game.parts) + '%';
+                    mb.textContent = enMB(descargado);
+                }
+            };
+
+            // Une trozos en un solo Uint8Array. (Guardarlos como miles de Blob
+            // chicos hace que el navegador falle al leerlos: NotReadableError.)
+            const unir = (trozos, largo) => {
+                const salida = new Uint8Array(largo);
+                let pos = 0;
+                for (const t of trozos) { salida.set(t, pos); pos += t.length; }
+                return salida;
+            };
+
+            const bajarParte = async (url, parte) => {
+                const res = await fetch(url);
+                if (!res.ok) throw new Error(`parte ${parte}: HTTP ${res.status}`);
+                const lector = res.body.getReader();
+                const trozos = [];
+                let largo = 0;
+                for (;;) {
+                    const { done, value } = await lector.read();
+                    if (done) break;
+                    trozos.push(value);
+                    largo += value.length;
+                    descargado += value.length;
+                    mostrar(parte);
+                }
+                return unir(trozos, largo);
+            };
+
+            const partes = [];
+            for (let i = 0; i < urls.length; i++) {
+                const antes = descargado;
+                for (let intento = 1; ; intento++) {
+                    try {
+                        mostrar(i + 1);
+                        partes.push(await bajarParte(urls[i], i + 1));
+                        break;
+                    } catch (err) {
+                        descargado = antes;   // descartar lo bajado de esta parte
+                        if (intento >= 3) throw err;
+                        texto.textContent = `Falló la parte ${i + 1}, reintentando (${intento}/2)...`;
+                        await new Promise(r => setTimeout(r, 1500 * intento));
+                    }
+                }
+            }
+
+            texto.textContent = 'Uniendo partes...';
+            barra.style.width = '100%';
+            await new Promise(r => setTimeout(r, 50));   // dejar que se pinte el texto
+            const completo = unir(partes, partes.reduce((a, p) => a + p.length, 0));
+            partes.length = 0;   // liberar las partes sueltas
+            caja.remove();
+            // Se devuelve el Uint8Array tal cual: envolverlo en File/Blob hace que el
+            // navegador lo pase a disco y falle al leerlo (NotReadableError) con
+            // archivos de cientos de MB.
+            return completo;
+        }
+
+        // flycast-wasm pide getParameter(GL_EXTENSIONS), que en WebGL no existe:
+        // WebGL marca INVALID_ENUM, RetroArch lo ve al iniciar el video, aborta
+        // ("Cannot open video driver") y después el bucle cae con "null function".
+        // Se responde con la lista real de extensiones, como hace OpenGL ES.
+        function arreglarWebGLParaFlycast() {
+            const GL_EXTENSIONS = 0x1F03;
+            for (const proto of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
+                if (!proto || proto.prototype.getParameter.flycastArreglado) continue;
+                const original = proto.prototype.getParameter;
+                const nuevo = function (p) {
+                    if (p === GL_EXTENSIONS) {
+                        return (this.getSupportedExtensions() || []).map(e => 'GL_' + e).join(' ');
+                    }
+                    return original.call(this, p);
+                };
+                nuevo.flycastArreglado = true;
+                proto.prototype.getParameter = nuevo;
+            }
+        }
+
+        async function launchGame(systemId, game) {
+            const system = SYSTEMS[systemId];
+            const filename = game.file;
+
+            menuEl.hidden = true;
+            backBar.hidden = false;
+
+            let gameUrl = system.folder + filename;
+            if (game.parts > 1) {
+                try {
+                    gameUrl = await downloadParts(system.folder, game);
+                } catch (err) {
+                    gameEl.innerHTML = `<p class="error" style="padding:24px">No se pudo descargar la ROM (${err.message})</p>`;
+                    return;
+                }
+            }
+
+            window.EJS_player = '#game';
+            window.EJS_core = system.core;
+            // Con datos en memoria (juego dividido) EmulatorJS no sabe el nombre del
+            // archivo y usa EJS_gameName: se pasa con extensión para que el núcleo
+            // reconozca el formato (.chd).
+            window.EJS_gameName = game.parts > 1 ? filename : displayName(filename);
+            window.EJS_color = '#0066ff';
+            window.EJS_startOnLoaded = true;
+            window.EJS_pathtodata = DATA_PATH;
+            window.EJS_gameUrl = gameUrl;
+            if (systemId === 'dreamcast') {
+                arreglarWebGLParaFlycast();
+                let tieneBios = false;
+                try {
+                    tieneBios = (await fetch(DC_BIOS_DIR + 'dc_boot.bin', { method: 'HEAD' })).ok;
+                } catch (e) { /* sin BIOS */ }
+                if (tieneBios) {
+                    // Rutas del sistema de archivos del emulador -> URL. Se ponen en
+                    // /dc/ y /system/dc/ porque según el frontend Flycast busca en una u otra.
+                    window.EJS_externalFiles = {};
+                    for (const f of DC_BIOS_ARCHIVOS) {
+                        window.EJS_externalFiles['/dc/' + f] = DC_BIOS_DIR + f;
+                        window.EJS_externalFiles['/system/dc/' + f] = DC_BIOS_DIR + f;
+                    }
+                }
+                window.EJS_defaultOptions = Object.assign({ webgl2Enabled: 'enabled' }, DC_OPCIONES, {
+                    reicast_hle_bios: tieneBios ? 'disabled' : 'enabled',
+                });
+            }
+            window.EJS_onGameStart = instalarExtras;
+            cargarExtras(systemId, displayName(filename));
+            // Respaldo: insertar la sección apenas exista el menú de controles.
+            const espera = setInterval(() => {
+                instalarExtras();
+                if (extras.panel) clearInterval(espera);
+            }, 500);
+
+            const script = document.createElement('script');
+            script.src = `${DATA_PATH}loader.js`;
+            script.onerror = () => {
+                gameEl.innerHTML = `<p class="error" style="padding:24px">No se pudo cargar ${DATA_PATH}loader.js</p>`;
+            };
+            document.body.appendChild(script);
+        }
+
+        // ===== Combos y turbo =====
+        // Se agregan al final del menú "Control Settings" de EmulatorJS.
+        // Se guardan por juego en el navegador (localStorage).
+        // Los números son los IDs internos de botón de EmulatorJS/RetroArch.
+        const BOTONES = {
+            gba:  [['A', 8], ['B', 0], ['L', 10], ['R', 11], ['SELECT', 2], ['START', 3],
+                   ['↑', 4], ['↓', 5], ['←', 6], ['→', 7]],
+            snes: [['A', 8], ['B', 0], ['X', 9], ['Y', 1], ['L', 10], ['R', 11], ['SELECT', 2], ['START', 3],
+                   ['↑', 4], ['↓', 5], ['←', 6], ['→', 7]],
+            n64:  [['A', 0], ['B', 1], ['Z', 12], ['L', 10], ['R', 11], ['START', 3],
+                   ['↑', 4], ['↓', 5], ['←', 6], ['→', 7]],
+        };
+        BOTONES.nds = BOTONES.snes;
+        // Flycast: A/B/X/Y de Dreamcast = B/A/Y/X del RetroPad; gatillos = L2/R2.
+        BOTONES.dreamcast = [['A', 0], ['B', 8], ['X', 1], ['Y', 9], ['L', 12], ['R', 13], ['START', 3],
+                             ['↑', 4], ['↓', 5], ['←', 6], ['→', 7]];
+
+        const extras = {
+            botones: [],
+            clave: '',
+            datos: { combos: [], turbos: [] },
+            capturando: null,   // fila que espera que pulses una tecla
+            panel: null,
+        };
+        const sostenidos = {};  // botón -> cuántas teclas extra lo están manteniendo
+        const activas = {};     // e.code -> lo que esa tecla está haciendo ahora
+
+        function cargarExtras(systemId, juego) {
+            extras.botones = BOTONES[systemId] || BOTONES.gba;
+            extras.clave = `extras:${systemId}:${juego}`;
+            try {
+                const d = JSON.parse(localStorage.getItem(extras.clave));
+                if (d && Array.isArray(d.combos) && Array.isArray(d.turbos)) extras.datos = d;
+            } catch (_) { /* datos corruptos: se empieza de cero */ }
+        }
+
+        function guardarExtras() {
+            localStorage.setItem(extras.clave, JSON.stringify(extras.datos));
+        }
+
+        function nombreTecla(e) {
+            if (e.key === ' ') return 'ESPACIO';
+            return e.key.length === 1 ? e.key.toUpperCase() : e.key;
+        }
+
+        function nombreBoton(id) {
+            const b = extras.botones.find(([, n]) => n === id);
+            return b ? b[0] : `#${id}`;
+        }
+
+        function crear(tag, props = {}, hijos = []) {
+            const el = Object.assign(document.createElement(tag), props);
+            for (const h of hijos) el.append(h);
+            return el;
+        }
+
+        function botonTecla(item) {
+            const esperando = extras.capturando === item;
+            const b = crear('button', {
+                className: 'xtra-tecla' + (esperando ? ' esperando' : ''),
+                textContent: esperando ? 'Pulsá una tecla…' : (item.label || 'Asignar tecla'),
+                title: 'Click y luego pulsá la tecla (Esc cancela)',
+            });
+            b.addEventListener('click', () => {
+                extras.capturando = esperando ? null : item;
+                dibujarPanel();
+            });
+            return b;
+        }
+
+        function botonBorrar(lista, item) {
+            const b = crear('button', { className: 'xtra-borrar', textContent: '✕ Quitar' });
+            b.addEventListener('click', () => {
+                lista.splice(lista.indexOf(item), 1);
+                if (extras.capturando === item) extras.capturando = null;
+                guardarExtras();
+                dibujarPanel();
+            });
+            return b;
+        }
+
+        function dibujarPanel() {
+            const panel = extras.panel;
+            if (!panel) return;
+            panel.innerHTML = '';
+            const { combos, turbos } = extras.datos;
+
+            // --- Combos ---
+            panel.append(
+                crear('h5', { textContent: 'Teclas combo' }),
+                crear('p', { className: 'xtra-ayuda', textContent:
+                    'Una tecla que pulsa varios botones a la vez. Las teclas normales de cada botón siguen funcionando solas.' })
+            );
+            for (const combo of combos) {
+                const fila = crear('div', { className: 'xtra-fila' }, [botonTecla(combo), ' = ']);
+                for (const [nombre, id] of extras.botones) {
+                    const on = combo.botones.includes(id);
+                    const chip = crear('button', { className: 'xtra-chip' + (on ? ' on' : ''), textContent: nombre });
+                    chip.addEventListener('click', () => {
+                        combo.botones = on ? combo.botones.filter(x => x !== id) : [...combo.botones, id];
+                        guardarExtras();
+                        dibujarPanel();
+                    });
+                    fila.append(chip);
+                }
+                fila.append(botonBorrar(combos, combo));
+                panel.append(fila);
+            }
+            const nuevoCombo = crear('button', { className: 'xtra-agregar', textContent: '+ Añadir combo' });
+            nuevoCombo.addEventListener('click', () => {
+                const c = { code: '', label: '', botones: [] };
+                combos.push(c);
+                extras.capturando = c;
+                guardarExtras();
+                dibujarPanel();
+            });
+            panel.append(nuevoCombo);
+
+            // --- Turbo ---
+            panel.append(
+                crear('h5', { textContent: 'Turbo (autodisparo)' }),
+                crear('p', { className: 'xtra-ayuda', textContent:
+                    'Mientras mantenés la tecla, el botón se pulsa y suelta solo. Velocidad en pulsaciones por segundo.' })
+            );
+            for (const turbo of turbos) {
+                const sel = crear('select');
+                for (const [nombre, id] of extras.botones) {
+                    sel.append(crear('option', { value: id, textContent: nombre, selected: id === turbo.boton }));
+                }
+                sel.addEventListener('change', () => { turbo.boton = Number(sel.value); guardarExtras(); });
+
+                const vel = crear('input', { type: 'number', min: 1, max: 30, value: turbo.velocidad });
+                vel.addEventListener('change', () => {
+                    turbo.velocidad = Math.min(30, Math.max(1, Number(vel.value) || 10));
+                    vel.value = turbo.velocidad;
+                    guardarExtras();
+                });
+
+                panel.append(crear('div', { className: 'xtra-fila' }, [
+                    botonTecla(turbo), ' → ', sel, ' a ', vel, ' /seg', botonBorrar(turbos, turbo),
+                ]));
+            }
+            const nuevoTurbo = crear('button', { className: 'xtra-agregar', textContent: '+ Añadir turbo' });
+            nuevoTurbo.addEventListener('click', () => {
+                const t = { code: '', label: '', boton: extras.botones[0][1], velocidad: 10 };
+                turbos.push(t);
+                extras.capturando = t;
+                guardarExtras();
+                dibujarPanel();
+            });
+            panel.append(nuevoTurbo);
+        }
+
+        function instalarExtras() {
+            const emu = window.EJS_emulator;
+            const cuerpo = emu && emu.controlMenu && emu.controlMenu.querySelector('.ejs_popup_body');
+            if (!cuerpo || extras.panel) return;
+            extras.panel = crear('div', { className: 'xtra-panel' });
+            cuerpo.append(extras.panel);
+            dibujarPanel();
+            console.log('[extras] Combos y turbo agregados al menú de controles');
+        }
+
+        function enviar(boton, valor) {
+            window.EJS_emulator.gameManager.simulateInput(0, boton, valor);
+        }
+
+        function presionar(boton) {
+            sostenidos[boton] = (sostenidos[boton] || 0) + 1;
+            if (sostenidos[boton] === 1) enviar(boton, 1);
+        }
+
+        function soltar(boton) {
+            sostenidos[boton] = Math.max(0, (sostenidos[boton] || 0) - 1);
+            if (sostenidos[boton] === 0) enviar(boton, 0);
+        }
+
+        function terminar(code) {
+            const a = activas[code];
+            if (!a) return;
+            a.botones.forEach(soltar);
+            if (a.timer) {
+                clearInterval(a.timer);
+                enviar(a.turbo, 0);
+            }
+            delete activas[code];
+        }
+
+        function teclaExtra(e) {
+            // Asignando una tecla desde el menú
+            if (extras.capturando) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                if (e.type !== 'keydown') return;
+                const item = extras.capturando;
+                extras.capturando = null;
+                if (e.code !== 'Escape') {
+                    item.code = e.code;
+                    item.label = nombreTecla(e);
+                    guardarExtras();
+                }
+                dibujarPanel();
+                return;
+            }
+
+            const emu = window.EJS_emulator;
+            if (!emu || !emu.started || !emu.gameManager) return;
+
+            if (e.type === 'keyup') {
+                if (activas[e.code]) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    terminar(e.code);
+                }
+                return;
+            }
+
+            // keydown: no actuar con menús abiertos
+            if (emu.isPopupOpen() || (emu.settingsMenu && emu.settingsMenu.style.display !== 'none')) return;
+            if (activas[e.code]) {           // auto-repetición del teclado
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
+            const combo = extras.datos.combos.find(c => c.code === e.code && c.botones.length);
+            const turbo = extras.datos.turbos.find(t => t.code === e.code);
+            if (!combo && !turbo) return;
+
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const a = { botones: [] };
+            if (combo) {
+                a.botones = combo.botones.slice();
+                a.botones.forEach(presionar);
+            }
+            if (turbo) {
+                let pulsado = true;
+                a.turbo = turbo.boton;
+                enviar(turbo.boton, 1);
+                a.timer = setInterval(() => {
+                    pulsado = !pulsado;
+                    enviar(turbo.boton, pulsado ? 1 : 0);
+                }, 500 / turbo.velocidad);
+            }
+            activas[e.code] = a;
+        }
+
+        document.addEventListener('keydown', teclaExtra, true);
+        document.addEventListener('keyup', teclaExtra, true);
+        window.addEventListener('blur', () => Object.keys(activas).forEach(terminar));
+
+        document.getElementById('back-btn').addEventListener('click', () => {
+            window.location.reload();
+        });
+
+        fetch('games.json')
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
+            .then(renderMenu)
+            .catch(err => {
+                menuContentEl.innerHTML =
+                    `<p class="error">No se pudo cargar games.json (${err.message}). ` +
+                    `Revisá que games.json esté en la raíz del sitio, junto a index.html. ` +
+                    `(Abrir index.html con doble clic no funciona: tiene que servirse desde un servidor web.)</p>`;
+            });
+    </script>
+</body>
+
+</html>
